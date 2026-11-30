@@ -8,6 +8,14 @@ require_once __DIR__ . '/../config/config.php';
 $user = authenticateUser($pdo);
 $userId = (int)$user['id'];
 
+// If a doctor or admin is requesting a specific patient profile
+if (($user['role'] === 'doctor' || $user['role'] === 'admin') && !empty($_GET['user_id'])) {
+    $reqId = filter_var($_GET['user_id'], FILTER_VALIDATE_INT);
+    if ($reqId && $reqId > 0) {
+        $userId = $reqId;
+    }
+}
+
 $stmt = $pdo->prepare(
     'SELECT
         u.id AS user_id,
@@ -98,8 +106,11 @@ respond(200, [
         'patientId' => $patientCode,
         'fullName' => $profile['full_name'],
         'email' => $profile['email'],
+        'phone' => $profile['phone'] ?? null,
         'dateOfBirth' => $dobFormatted,
+        'gender' => $profile['gender'] ?? null,
         'bloodGroup' => $profile['blood_group'] ?: 'O positive',
+        'address' => $profile['address'] ?? null,
         'isCareTeamSharingOn' => (bool)($profile['is_care_team_sharing_on'] ?? true),
         'careTeamDoctorName' => $doctorName,
         'reminderSummary' => $profile['reminder_summary'] ?: 'Medication and appointment alerts'
