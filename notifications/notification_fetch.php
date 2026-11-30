@@ -79,15 +79,19 @@ try {
     $rows = $stmt->fetchAll();
 
     $items = [];
+    $validTypes = ['APPOINTMENT', 'REMINDER', 'REPORT_REVIEW', 'WEEKLY_DISCOVERY'];
     foreach ($rows as $n) {
+        $rawType = strtoupper(trim((string)($n['type'] ?? '')));
+        $safeType = in_array($rawType, $validTypes, true) ? $rawType : 'REMINDER';
+
         $items[] = [
-            'id' => (int)$n['id'],
+            'id' => (string)$n['id'],
             'user_id' => (int)$n['user_id'],
-            'title' => $n['title'],
-            'subtitle' => $n['subtitle'],
-            'detail_text' => $n['detail_text'],
-            'detailText' => $n['detail_text'] ?? '',
-            'type' => strtoupper($n['type']),
+            'title' => (string)($n['title'] ?? ''),
+            'subtitle' => (string)($n['subtitle'] ?? ''),
+            'detail_text' => (string)($n['detail_text'] ?? ''),
+            'detailText' => (string)($n['detail_text'] ?? ''),
+            'type' => $safeType,
             'is_new' => (bool)$n['is_new'],
             'isNew' => (bool)$n['is_new'],
             'is_read' => (bool)$n['is_read'],
