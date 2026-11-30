@@ -47,7 +47,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $notifDetail,
         'REPORT_REVIEW',
         $notifId,
-        'doctor_advice'
+        'doctor_advice',
+        [
+            'doctor_id' => (string)$doctorId,
+            'doctor_name' => (string)($user['name'] ?? 'Doctor'),
+            'patient_id' => (string)$patientId,
+            'extra_target_screen' => 'doctor_advice'
+        ]
     );
 
     respond(201, [
@@ -83,11 +89,11 @@ $sStmt = $pdo->prepare('SELECT symptom_name, started_text FROM symptom_logs WHER
 $sStmt->execute([$patientId]);
 $symp = $sStmt->fetch();
 
-$quote = $symp ? "\"I've had mild {$symp['symptom_name']}. What can I try?\"" : "\"I've had mild heartburn after lunch. What can I try?\"";
+$quote = $symp ? "\"I've had mild {$symp['symptom_name']}. What can I try?\"" : '';
 $msgTime = 'PATIENT MESSAGE · ' . date('d M, H:i');
 
-$defaultSubject = 'Heartburn: gentle steps & follow-up';
-$defaultAdvice = "Hi {$words[0]}, try smaller meals and stay upright after eating. Let's review this at your upcoming visit. Contact the clinic sooner if symptoms persist or worsen.\n\nFor severe chest or abdominal pain, seek urgent maternity care or local emergency services.";
+$defaultSubject = '';
+$defaultAdvice = '';
 
 respond(200, [
     'success' => true,
@@ -100,7 +106,7 @@ respond(200, [
         'patientIdText' => $patientCode,
         'patientMessageTimeText' => $msgTime,
         'patientMessageQuote' => $quote,
-        'defaultSubject' => $defaultSubject,
-        'defaultAdviceText' => $defaultAdvice
+        'defaultSubject' => '',
+        'defaultAdviceText' => ''
     ]
 ]);
