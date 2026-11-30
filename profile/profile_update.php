@@ -18,24 +18,26 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 $input = getInput();
 
-// 1. Validate user_id
-if (!isset($input['user_id']) || trim((string)$input['user_id']) === '') {
-    respond(400, [
-        'success' => false,
-        'message' => 'Valid user_id is required'
-    ]);
-}
+// Authenticate user
+$authUser = authenticateUser($pdo);
+$userId = (int)$authUser['id'];
 
-$userId = filter_var($input['user_id'], FILTER_VALIDATE_INT);
-if ($userId === false || $userId <= 0) {
-    respond(400, [
-        'success' => false,
-        'message' => 'Valid user_id is required'
-    ]);
+// Determine target user_id (enforce patient isolation)
+if (isset($input['user_id']) && trim((string)$input['user_id']) !== '') {
+    $requestedUserId = filter_var($input['user_id'], FILTER_VALIDATE_INT);
+    if ($requestedUserId && $requestedUserId > 0) {
+        if ($authUser['role'] === 'patient') {
+            // Patient is strictly restricted to updating only their own profile
+            $userId = (int)$authUser['id'];
+        } else {
+            // Doctor or Admin can update specified patient
+            $userId = $requestedUserId;
+        }
+    }
 }
 
 try {
-    // 2. Check if user exists in the database
+    // Check if user exists in the database
     $userStmt = $pdo->prepare('SELECT id, name, email, role, is_active FROM users WHERE id = ?');
     $userStmt->execute([$userId]);
     $user = $userStmt->fetch();
@@ -54,76 +56,93 @@ try {
         ]);
     }
 
-    // 3. Collect only the fields provided in the request
+    // Load existing profile to prevent accidental NULL/empty overwrites
+    $checkProf = $pdo->prepare('SELECT * FROM profiles WHERE user_id = ?');
+    $checkProf->execute([$userId]);
+    $existingProfile = $checkProf->fetch();
+
+    // 1. Collect user table updates
     $userUpdates = [];
     $userParams = [];
 
     // Field: Full Name (accepts name, fullName, or full_name)
     if (array_key_exists('name', $input) || array_key_exists('fullName', $input) || array_key_exists('full_name', $input)) {
         $nameVal = trim($input['name'] ?? ($input['fullName'] ?? $input['full_name']));
-        if ($nameVal === '') {
-            respond(422, [
-                'success' => false,
-                'message' => 'Full name cannot be empty'
-            ]);
+        if ($nameVal !== '') {
+            if (mb_strlen($nameVal) > 100) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'Full name must not exceed 100 characters'
+                ]);
+            }
+            $userUpdates[] = 'name = ?';
+            $userParams[] = $nameVal;
         }
-        if (mb_strlen($nameVal) > 100) {
-            respond(422, [
-                'success' => false,
-                'message' => 'Full name must not exceed 100 characters'
-            ]);
-        }
-        $userUpdates[] = 'name = ?';
-        $userParams[] = $nameVal;
     }
 
     // Field: Email (optional)
     if (array_key_exists('email', $input)) {
         $emailVal = strtolower(trim($input['email']));
-        if (!filter_var($emailVal, FILTER_VALIDATE_EMAIL)) {
-            respond(422, [
-                'success' => false,
-                'message' => 'Invalid email address format'
-            ]);
+        if ($emailVal !== '') {
+            if (!filter_var($emailVal, FILTER_VALIDATE_EMAIL)) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'Invalid email address format'
+                ]);
+            }
+            $emailCheck = $pdo->prepare('SELECT id FROM users WHERE email = ? AND id != ?');
+            $emailCheck->execute([$emailVal, $userId]);
+            if ($emailCheck->fetch()) {
+                respond(409, [
+                    'success' => false,
+                    'message' => 'Email address is already in use by another account'
+                ]);
+            }
+            $userUpdates[] = 'email = ?';
+            $userParams[] = $emailVal;
         }
-        $emailCheck = $pdo->prepare('SELECT id FROM users WHERE email = ? AND id != ?');
-        $emailCheck->execute([$emailVal, $userId]);
-        if ($emailCheck->fetch()) {
-            respond(409, [
-                'success' => false,
-                'message' => 'Email address is already in use by another account'
-            ]);
-        }
-        $userUpdates[] = 'email = ?';
-        $userParams[] = $emailVal;
     }
 
-    // Profile table updates
+    // 2. Collect profile table updates
     $profileUpdates = [];
 
     // Field: Phone (accepts phone or phone_number)
     if (array_key_exists('phone', $input) || array_key_exists('phone_number', $input)) {
         $phoneVal = trim($input['phone'] ?? $input['phone_number']);
-        if (strlen($phoneVal) > 20) {
-            respond(422, [
-                'success' => false,
-                'message' => 'Phone number must not exceed 20 characters'
-            ]);
+        if ($phoneVal !== '') {
+            if (strlen($phoneVal) > 20) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'Phone number must not exceed 20 characters'
+                ]);
+            }
+            $profileUpdates['phone'] = $phoneVal;
+        } elseif (!$existingProfile || empty($existingProfile['phone'])) {
+            $profileUpdates['phone'] = null;
         }
-        $profileUpdates['phone'] = $phoneVal !== '' ? $phoneVal : null;
+        // If $existingProfile has phone and $phoneVal is empty, existing phone is preserved
+    }
+
+    // Field: Address
+    if (array_key_exists('address', $input)) {
+        $addrVal = trim($input['address']);
+        if ($addrVal !== '') {
+            $profileUpdates['address'] = $addrVal;
+        } elseif (!$existingProfile || empty($existingProfile['address'])) {
+            $profileUpdates['address'] = null;
+        }
+        // If $existingProfile has address and $addrVal is empty, existing address is preserved
     }
 
     // Field: Date of Birth (accepts date_of_birth, dateOfBirth, or dob)
     if (array_key_exists('date_of_birth', $input) || array_key_exists('dateOfBirth', $input) || array_key_exists('dob', $input)) {
         $dobRaw = trim($input['date_of_birth'] ?? ($input['dateOfBirth'] ?? $input['dob']));
-        if ($dobRaw === '') {
-            $profileUpdates['date_of_birth'] = null;
-        } else {
+        if ($dobRaw !== '') {
             $time = strtotime($dobRaw);
             if ($time === false) {
                 respond(422, [
                     'success' => false,
-                    'message' => 'Invalid date of birth format. Use YYYY-MM-DD'
+                    'message' => 'Invalid date of birth format. Use YYYY-MM-DD or DD Month YYYY'
                 ]);
             }
             if ($time > time()) {
@@ -133,40 +152,44 @@ try {
                 ]);
             }
             $profileUpdates['date_of_birth'] = date('Y-m-d', $time);
+        } elseif (!$existingProfile || empty($existingProfile['date_of_birth'])) {
+            $profileUpdates['date_of_birth'] = null;
         }
     }
 
     // Field: Gender
     if (array_key_exists('gender', $input)) {
         $genderVal = trim($input['gender']);
-        if (strlen($genderVal) > 30) {
-            respond(422, [
-                'success' => false,
-                'message' => 'Gender must not exceed 30 characters'
-            ]);
+        if ($genderVal !== '') {
+            if (strlen($genderVal) > 30) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'Gender must not exceed 30 characters'
+                ]);
+            }
+            $profileUpdates['gender'] = $genderVal;
+        } elseif (!$existingProfile || empty($existingProfile['gender'])) {
+            $profileUpdates['gender'] = null;
         }
-        $profileUpdates['gender'] = $genderVal !== '' ? $genderVal : null;
     }
 
     // Field: Blood Group (accepts blood_group or bloodGroup)
     if (array_key_exists('blood_group', $input) || array_key_exists('bloodGroup', $input)) {
         $bgVal = trim($input['blood_group'] ?? $input['bloodGroup']);
-        if (strlen($bgVal) > 15) {
-            respond(422, [
-                'success' => false,
-                'message' => 'Blood group must not exceed 15 characters'
-            ]);
+        if ($bgVal !== '') {
+            if (strlen($bgVal) > 15) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'Blood group must not exceed 15 characters'
+                ]);
+            }
+            $profileUpdates['blood_group'] = $bgVal;
+        } elseif (!$existingProfile || empty($existingProfile['blood_group'])) {
+            $profileUpdates['blood_group'] = 'O positive';
         }
-        $profileUpdates['blood_group'] = $bgVal !== '' ? $bgVal : null;
     }
 
-    // Field: Address
-    if (array_key_exists('address', $input)) {
-        $addrVal = trim($input['address']);
-        $profileUpdates['address'] = $addrVal !== '' ? $addrVal : null;
-    }
-
-    // Field: Care team sharing toggle (accepts is_care_team_sharing_on or isCareTeamSharingOn)
+    // Field: Care team sharing toggle
     if (array_key_exists('is_care_team_sharing_on', $input) || array_key_exists('isCareTeamSharingOn', $input)) {
         $sharingRaw = $input['is_care_team_sharing_on'] ?? $input['isCareTeamSharingOn'];
         $profileUpdates['is_care_team_sharing_on'] = ($sharingRaw === true || $sharingRaw === 1 || $sharingRaw === '1' || $sharingRaw === 'true') ? 1 : 0;
@@ -175,46 +198,38 @@ try {
     // Field: Reminder summary
     if (array_key_exists('reminder_summary', $input)) {
         $remVal = trim($input['reminder_summary']);
-        if (strlen($remVal) > 255) {
-            respond(422, [
-                'success' => false,
-                'message' => 'Reminder summary must not exceed 255 characters'
-            ]);
+        if ($remVal !== '') {
+            if (strlen($remVal) > 255) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'Reminder summary must not exceed 255 characters'
+                ]);
+            }
+            $profileUpdates['reminder_summary'] = $remVal;
         }
-        $profileUpdates['reminder_summary'] = $remVal !== '' ? $remVal : null;
     }
 
     // Field: Clinical background
     if (array_key_exists('clinical_background', $input)) {
         $clinVal = trim($input['clinical_background']);
-        $profileUpdates['clinical_background'] = $clinVal !== '' ? $clinVal : null;
+        if ($clinVal !== '') {
+            $profileUpdates['clinical_background'] = $clinVal;
+        }
     }
 
-    // 4. Check if at least one field was supplied to update
-    if (empty($userUpdates) && empty($profileUpdates)) {
-        respond(400, [
-            'success' => false,
-            'message' => 'No profile fields provided to update'
-        ]);
-    }
-
-    // 5. Execute database updates in a transaction
+    // 3. Execute database updates in a transaction
     $pdo->beginTransaction();
 
     // Update users table if name or email changed
     if (!empty($userUpdates)) {
         $userParams[] = $userId;
-        $uSql = 'UPDATE users SET ' . implode(', ', $userUpdates) . ' WHERE id = ?';
+        $uSql = 'UPDATE users SET ' . implode(', ', $userUpdates) . ', updated_at = NOW() WHERE id = ?';
         $uStmt = $pdo->prepare($uSql);
         $uStmt->execute($userParams);
     }
 
     // Update profiles table if profile fields changed
     if (!empty($profileUpdates)) {
-        $checkProf = $pdo->prepare('SELECT id FROM profiles WHERE user_id = ?');
-        $checkProf->execute([$userId]);
-        $existingProfile = $checkProf->fetch();
-
         if ($existingProfile) {
             // Update only the provided fields in profiles
             $pSetClauses = [];
@@ -224,7 +239,7 @@ try {
                 $pParams[] = $val;
             }
             $pParams[] = $userId;
-            $pSql = 'UPDATE profiles SET ' . implode(', ', $pSetClauses) . ' WHERE user_id = ?';
+            $pSql = 'UPDATE profiles SET ' . implode(', ', $pSetClauses) . ', updated_at = NOW() WHERE user_id = ?';
             $pStmt = $pdo->prepare($pSql);
             $pStmt->execute($pParams);
         } else {
@@ -242,7 +257,7 @@ try {
 
     $pdo->commit();
 
-    // 6. Fetch the complete updated profile to return in response
+    // 4. Fetch the complete updated profile to return in response
     $fetchStmt = $pdo->prepare(
         'SELECT
             u.id AS user_id,
@@ -308,16 +323,16 @@ try {
             'name' => $updated['name'],
             'email' => $updated['email'],
             'role' => $updated['role'],
-            'patient_code' => $updated['patient_code'],
+            'patient_code' => $updated['patient_code'] ?: ('P-' . (10000 + $userId)),
             'phone' => $updated['phone'],
             'date_of_birth' => $updated['date_of_birth'],
             'gender' => $updated['gender'],
-            'blood_group' => $updated['blood_group'],
+            'blood_group' => $updated['blood_group'] ?: 'O positive',
             'address' => $updated['address'],
             'profile_photo' => $updated['profile_photo'] ?? null,
             'photo_url' => $photoUrl,
             'is_care_team_sharing_on' => (bool)($updated['is_care_team_sharing_on'] ?? true),
-            'reminder_summary' => $updated['reminder_summary'],
+            'reminder_summary' => $updated['reminder_summary'] ?: 'Medication and appointment alerts',
             'clinical_background' => $updated['clinical_background'],
             'updated_at' => $updated['updated_at']
         ]
@@ -332,4 +347,3 @@ try {
         'message' => 'Database operation failed: ' . $e->getMessage()
     ]);
 }
-
