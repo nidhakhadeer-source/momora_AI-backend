@@ -60,7 +60,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $detailNotes,
         'APPOINTMENT',
         $patientNotifId,
-        'appointments'
+        'appointments',
+        ['extra_target_screen' => 'appointments']
     );
 
     // Notify doctor if assigned
@@ -82,7 +83,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $detailNotes,
             'APPOINTMENT',
             $docNotifId,
-            'doctor_schedule'
+            'doctor_schedule',
+            [
+                'patient_id' => (string)$userId,
+                'patient_name' => (string)$patientName,
+                'extra_target_screen' => 'doctor_schedule'
+            ]
         );
     }
 
