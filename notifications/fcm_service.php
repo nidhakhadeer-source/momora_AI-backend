@@ -146,19 +146,26 @@ function sendFcmHttpV1Message(PDO $pdo, array $sa, string $accessToken, string $
 
     // Pure data-only FCM payload: allows MomoraFirebaseMessagingService to control
     // the heads-up notification display directly across foreground, background, and closed states.
+    $dataPayload = [
+        'title'           => (string)$title,
+        'subtitle'        => (string)$subtitle,
+        'body'            => (string)$subtitle,
+        'detail_text'     => (string)($detailText ?? ''),
+        'role'            => (string)$role,
+        'screen'          => (string)$screen,
+        'notification_id' => (string)$notificationId,
+        'type'            => (string)$type
+    ];
+    foreach ($payload as $k => $v) {
+        if (!isset($dataPayload[$k]) && $v !== null) {
+            $dataPayload[$k] = (string)$v;
+        }
+    }
+
     $message = [
         'message' => [
             'token' => $fcmToken,
-            'data' => [
-                'title'           => (string)$title,
-                'subtitle'        => (string)$subtitle,
-                'body'            => (string)$subtitle,
-                'detail_text'     => (string)($detailText ?? ''),
-                'role'            => (string)$role,
-                'screen'          => (string)$screen,
-                'notification_id' => (string)$notificationId,
-                'type'            => (string)$type
-            ],
+            'data'  => $dataPayload,
             'android' => [
                 'priority' => 'HIGH'
             ]
@@ -218,7 +225,8 @@ function sendFcmNotificationToUser(
     ?string $detailText = null,
     string $type = 'REMINDER',
     int $notificationId = 0,
-    ?string $targetScreen = null
+    ?string $targetScreen = null,
+    array $extraData = []
 ): array {
     if ($userId <= 0) {
         return ['sent_count' => 0, 'error' => 'Invalid user ID'];
@@ -280,7 +288,7 @@ function sendFcmNotificationToUser(
         ];
     }
 
-    $payload = [
+    $payload = array_merge([
         'title'           => $title,
         'subtitle'        => $subtitle,
         'detail_text'     => $detailText ?? '',
@@ -288,7 +296,7 @@ function sendFcmNotificationToUser(
         'screen'          => $targetScreen,
         'notification_id' => $notificationId,
         'type'            => $type
-    ];
+    ], $extraData);
 
     $sentCount = 0;
     $failedCount = 0;
