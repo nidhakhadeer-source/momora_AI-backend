@@ -67,7 +67,7 @@ try {
 
     if ($filterConvId !== null && $filterConvId !== '') {
         $stmt = $pdo->prepare(
-            'SELECT id, user_id, conversation_id, sender, message_text, bullet_points, footer_note, image_url, created_at
+            'SELECT id, user_id, conversation_id, sender, message_text, bullet_points, footer_note, image_url, audio_url, created_at, UNIX_TIMESTAMP(created_at) AS epoch_sec
              FROM ai_chat_messages
              WHERE user_id = ? AND conversation_id = ?
              ORDER BY created_at ASC, id ASC
@@ -78,7 +78,7 @@ try {
         $stmt->bindValue(3, $limit, PDO::PARAM_INT);
     } else {
         $stmt = $pdo->prepare(
-            'SELECT id, user_id, conversation_id, sender, message_text, bullet_points, footer_note, image_url, created_at
+            'SELECT id, user_id, conversation_id, sender, message_text, bullet_points, footer_note, image_url, audio_url, created_at, UNIX_TIMESTAMP(created_at) AS epoch_sec
              FROM ai_chat_messages
              WHERE user_id = ?
              ORDER BY created_at ASC, id ASC
@@ -99,9 +99,12 @@ try {
                 $bullets = $decoded;
             }
         }
-        $time = date('H:i', strtotime($row['created_at']));
+        $epochSec = isset($row['epoch_sec']) ? (int)$row['epoch_sec'] : strtotime($row['created_at']);
+        $utcIso = gmdate('Y-m-d\TH:i:s\Z', $epochSec);
+        $epochMs = $epochSec * 1000;
+        $time = gmdate('g:i A', $epochSec);
         $senderLabel = $row['sender'] === 'USER' ? 'You' : 'Momora AI';
-        $convId = !empty($row['conversation_id']) ? $row['conversation_id'] : ('conv_legacy_' . date('Ymd', strtotime($row['created_at'])) . '_' . $userId);
+        $convId = !empty($row['conversation_id']) ? $row['conversation_id'] : ('conv_legacy_' . gmdate('Ymd', $epochSec) . '_' . $userId);
 
         $messages[] = [
             'id' => (int)$row['id'],
@@ -112,8 +115,11 @@ try {
             'bulletPoints' => $bullets,
             'footerNote' => $row['footer_note'],
             'image_url' => $row['image_url'] ?? null,
+            'audio_url' => $row['audio_url'] ?? null,
             'timestampText' => "{$senderLabel} · {$time}",
-            'created_at' => $row['created_at']
+            'created_at' => $utcIso,
+            'createdAt' => $utcIso,
+            'timestampMillis' => $epochMs
         ];
     }
 
