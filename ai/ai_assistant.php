@@ -167,13 +167,66 @@ try {
         }
     }
 
+    // Handle voice / audio attachment
+    $uploadedAudioPath = null;
+    if (!empty($input['audio_url'])) {
+        $uploadedAudioPath = trim($input['audio_url']);
+    }
+
+    $audioFileKey = null;
+    foreach (['audio', 'voice', 'sound', 'recording'] as $ak) {
+        if (isset($_FILES[$ak]) && is_array($_FILES[$ak]) && !empty($_FILES[$ak]['name'])) {
+            $audioFileKey = $ak;
+            break;
+        }
+    }
+
+    if ($audioFileKey) {
+        $afile = $_FILES[$audioFileKey];
+        if ($afile['error'] === UPLOAD_ERR_OK && $afile['size'] <= 25 * 1024 * 1024) {
+            $uploadDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'ai_chat';
+            if (!is_dir($uploadDir)) {
+                @mkdir($uploadDir, 0755, true);
+            }
+            $aExt = strtolower(pathinfo($afile['name'], PATHINFO_EXTENSION)) ?: 'wav';
+            $aFilename = 'voice_' . $userId . '_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $aExt;
+            $aDest = $uploadDir . DIRECTORY_SEPARATOR . $aFilename;
+            if (move_uploaded_file($afile['tmp_name'], $aDest)) {
+                $uploadedAudioPath = 'uploads/ai_chat/' . $aFilename;
+            }
+        }
+    }
+
     $question = trim($input['question'] ?? ($input['message'] ?? ($input['query'] ?? ($input['text'] ?? ''))));
+
+    // If text query is empty but audio recording is attached, transcribe speech using local STT
+    if ($question === '' && !empty($uploadedAudioPath)) {
+        $fullAudioPath = dirname(__DIR__) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $uploadedAudioPath);
+        if (file_exists($fullAudioPath)) {
+            $ch = curl_init('http://127.0.0.1:8000/transcribe');
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_POST, true);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+            $cfile = new CURLFile($fullAudioPath, 'audio/wav', basename($fullAudioPath));
+            curl_setopt($ch, CURLOPT_POSTFIELDS, ['file' => $cfile]);
+            $sttResp = curl_exec($ch);
+            $sttCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            if ($sttResp && $sttCode === 200) {
+                $sttJson = json_decode($sttResp, true);
+                if (!empty($sttJson['success']) && !empty($sttJson['text'])) {
+                    $question = trim($sttJson['text']);
+                }
+            }
+        }
+    }
+
     if ($question === '' && !empty($imageBase64)) {
         $question = "Please analyze this image and explain any health, nutritional, or pregnancy considerations.";
     } elseif ($question === '') {
         respond(422, [
             'success' => false,
-            'message' => 'Please enter a question or attach an image'
+            'message' => 'Please enter a question, record a voice note, or attach an image'
         ]);
     }
 
@@ -233,10 +286,10 @@ try {
 
     // Insert user question
     $userMsgStmt = $pdo->prepare(
-        'INSERT INTO ai_chat_messages (user_id, conversation_id, sender, message_text, image_url, created_at)
-         VALUES (?, ?, "USER", ?, ?, NOW())'
+        'INSERT INTO ai_chat_messages (user_id, conversation_id, sender, message_text, image_url, audio_url, created_at)
+         VALUES (?, ?, "USER", ?, ?, ?, NOW())'
     );
-    $userMsgStmt->execute([$userId, $conversationId, $question, $uploadedRelativePath]);
+    $userMsgStmt->execute([$userId, $conversationId, $question, $uploadedRelativePath, $uploadedAudioPath]);
     $questionId = (int)$pdo->lastInsertId();
 
     // Insert AI response
@@ -256,8 +309,11 @@ try {
 
     $pdo->commit();
 
-    // 7. Return structured JSON response
-    $nowTime = date('H:i');
+    // 7. Return structured JSON response with canonical UTC timestamp
+    $utcCreatedAt = gmdate('Y-m-d\TH:i:s\Z');
+    $timestampMillis = (int)(microtime(true) * 1000);
+    $utcTime = gmdate('g:i A');
+
     respond(200, [
         'success' => true,
         'message' => 'AI guidance generated successfully',
@@ -271,7 +327,11 @@ try {
             'bulletPoints' => $aiData['bullet_points'] ?? [],
             'footerNote' => $aiData['footer_note'] ?? null,
             'image_url' => $uploadedRelativePath,
-            'timestampText' => "Momora AI · {$nowTime}",
+            'audio_url' => $uploadedAudioPath,
+            'created_at' => $utcCreatedAt,
+            'createdAt' => $utcCreatedAt,
+            'timestampMillis' => $timestampMillis,
+            'timestampText' => "Momora AI · {$utcTime}",
             'is_pregnancy_related' => (bool)($aiData['is_pregnancy_related'] ?? true),
             'is_emergency' => (bool)($aiData['is_emergency'] ?? false),
             'provider' => $aiResult['provider'] ?? 'fastapi_ollama'
