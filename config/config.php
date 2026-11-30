@@ -6,13 +6,33 @@
 // Headers & CORS
 require_once __DIR__ . '/env.php';
 
+// Consistent Canonical Timezone: UTC for all backend calculations and timestamps
+date_default_timezone_set('UTC');
+
+// Ensure PHP errors are never rendered as raw HTML in API responses
+ini_set('display_errors', '0');
+error_reporting(E_ALL);
+
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
 
+// Global exception handler ensuring all uncaught exceptions output valid JSON
+set_exception_handler(function ($e) {
+    if (!headers_sent()) {
+        header('Content-Type: application/json; charset=utf-8');
+        http_response_code(500);
+    }
+    echo json_encode([
+        'success' => false,
+        'message' => $e->getMessage()
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+});
+
 // Handle preflight requests
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit;
 }
@@ -34,6 +54,7 @@ try {
             PDO::ATTR_EMULATE_PREPARES => false
         ]
     );
+    $pdo->exec("SET time_zone = '+00:00'");
 } catch (PDOException $e) {
     http_response_code(500);
     echo json_encode([
@@ -97,97 +118,6 @@ function getBearerToken() {
     }
 
     return null;
-}
-
-/**
- * Require authentication and validate user role
- *
- * @param array $roles Allowed roles (e.g. ['doctor'])
- * @return array ['id' => int, 'role' => string, 'name' => string, 'email' => string]
- */
-function require_auth(array $roles = []) {
-    global $pdo;
-
-    // 1. Read Authorization: Bearer <token> header (checking HTTP_AUTHORIZATION and getallheaders())
-    $authHeader = null;
-    if (!empty($_SERVER['HTTP_AUTHORIZATION'])) {
-        $authHeader = trim($_SERVER['HTTP_AUTHORIZATION']);
-    } elseif (!empty($_SERVER['Authorization'])) {
-        $authHeader = trim($_SERVER['Authorization']);
-    } elseif (function_exists('getallheaders')) {
-        $all = getallheaders();
-        foreach ($all as $k => $v) {
-            if (strcasecmp($k, 'Authorization') === 0) {
-                $authHeader = trim($v);
-                break;
-            }
-        }
-    } elseif (function_exists('apache_request_headers')) {
-        $apacheHeaders = apache_request_headers();
-        foreach ($apacheHeaders as $k => $v) {
-            if (strcasecmp($k, 'Authorization') === 0) {
-                $authHeader = trim($v);
-                break;
-            }
-        }
-    }
-
-    $token = null;
-    if (!empty($authHeader) && preg_match('/Bearer\s+(\S+)/i', $authHeader, $matches)) {
-        $token = $matches[1];
-    }
-    if (empty($token)) {
-        $token = getBearerToken();
-    }
-
-    if (empty($token)) {
-        respond(401, [
-            'success' => false,
-            'message' => 'Unauthorized: Missing or invalid authentication token'
-        ]);
-    }
-
-    // 2. Look the token up in user_tokens (not expired), join users, and require users.is_active = 1
-    $stmt = $pdo->prepare(
-        'SELECT u.id, u.name, u.email, u.role, u.is_active
-         FROM user_tokens t
-         JOIN users u ON u.id = t.user_id
-         WHERE t.token = ? AND t.expires_at > NOW()'
-    );
-    $stmt->execute([$token]);
-    $user = $stmt->fetch();
-
-    if (!$user) {
-        respond(401, [
-            'success' => false,
-            'message' => 'Unauthorized: Missing or invalid authentication token'
-        ]);
-    }
-
-    if ((int)$user['is_active'] !== 1) {
-        respond(403, [
-            'success' => false,
-            'message' => 'Forbidden: Account has been deactivated'
-        ]);
-    }
-
-    // 3. Return the user's id and role, or respond 403 (role not in $roles)
-    if (!empty($roles)) {
-        if (!in_array($user['role'], $roles, true)) {
-            respond(403, [
-                'success' => false,
-                'message' => 'Forbidden: You do not have permission to access this resource'
-            ]);
-        }
-    }
-
-    return [
-        'id' => (int)$user['id'],
-        'role' => $user['role'],
-        'name' => $user['name'] ?? '',
-        'email' => $user['email'] ?? '',
-        'token' => $token
-    ];
 }
 
 /**
@@ -268,23 +198,28 @@ function generateUserToken($pdo, $userId, $deviceInfo = 'Android Device') {
 }
 
 /**
- * Compute gestational age dynamically from pregnancy_details (LMP or EDD)
- *
- * @param string|null $lmp Last menstrual period (Y-m-d)
- * @param string|null $edd Estimated due date (Y-m-d)
- * @param int|null $staticWeeks Fallback static gestational weeks
- * @param int|null $staticDays Fallback static gestational days
- * @return string Formatted age like "27w 4d" or empty string if not recorded
+ * Global authentication helper matching require_auth signature
  */
-function computeGestationalAge(?string $lmp, ?string $edd, ?int $staticWeeks = null, ?int $staticDays = null): string {
-    $now = time();
+function require_auth($requiredRole = null) {
+    global $pdo;
+    return authenticateUser($pdo, $requiredRole);
+}
+
+/**
+ * Global helper to compute gestational age string e.g. "28w 3d"
+ */
+function computeGestationalAge($lmp = null, $edd = null, $weeks = null, $days = null) {
+    if ($weeks !== null && (int)$weeks > 0) {
+        $d = ($days !== null && (int)$days >= 0) ? (int)$days : 0;
+        return "{$weeks}w {$d}d";
+    }
     if (!empty($lmp)) {
         $lmpTime = strtotime($lmp);
-        if ($lmpTime !== false && $lmpTime <= $now) {
-            $daysDiff = (int)floor(($now - $lmpTime) / 86400);
-            $w = (int)floor($daysDiff / 7);
-            $d = $daysDiff % 7;
-            if ($w >= 0 && $w <= 45) {
+        if ($lmpTime !== false && $lmpTime <= time()) {
+            $diffDays = (int)floor((time() - $lmpTime) / 86400);
+            $w = (int)floor($diffDays / 7);
+            $d = $diffDays % 7;
+            if ($w >= 1 && $w <= 42) {
                 return "{$w}w {$d}d";
             }
         }
@@ -292,62 +227,15 @@ function computeGestationalAge(?string $lmp, ?string $edd, ?int $staticWeeks = n
     if (!empty($edd)) {
         $eddTime = strtotime($edd);
         if ($eddTime !== false) {
-            $daysUntilDue = (int)floor(($eddTime - $now) / 86400);
-            $daysElapsed = 280 - $daysUntilDue;
-            if ($daysElapsed >= 0) {
-                $w = (int)floor($daysElapsed / 7);
-                $d = $daysElapsed % 7;
-                if ($w >= 0 && $w <= 45) {
-                    return "{$w}w {$d}d";
-                }
+            $totalDays = 280; // 40 weeks
+            $daysLeft = (int)floor(($eddTime - time()) / 86400);
+            $gestDays = $totalDays - $daysLeft;
+            if ($gestDays >= 0 && $gestDays <= 300) {
+                $w = (int)floor($gestDays / 7);
+                $d = $gestDays % 7;
+                return "{$w}w {$d}d";
             }
         }
     }
-    if ($staticWeeks !== null && $staticWeeks > 0) {
-        $d = $staticDays ?? 0;
-        return "{$staticWeeks}w {$d}d";
-    }
     return '';
-}
-
-/**
- * Verify whether a doctor is assigned to a specific patient
- *
- * @param PDO $pdo
- * @param int $doctorId
- * @param int $patientId
- * @return bool
- */
-function isDoctorAssignedToPatient($pdo, int $doctorId, int $patientId): bool {
-    if ($doctorId <= 0 || $patientId <= 0) {
-        return false;
-    }
-    $stmt = $pdo->prepare(
-        'SELECT 1 FROM profiles WHERE user_id = :p1 AND assigned_doctor_id = :d1
-         UNION
-         SELECT 1 FROM appointments WHERE patient_id = :p2 AND doctor_id = :d2
-         LIMIT 1'
-    );
-    $stmt->execute([
-        ':p1' => $patientId,
-        ':d1' => $doctorId,
-        ':p2' => $patientId,
-        ':d2' => $doctorId
-    ]);
-    return (bool)$stmt->fetchColumn();
-}
-
-/**
- * Format bytes into human readable size
- */
-function formatBytes(?int $bytes, int $precision = 1): string {
-    if ($bytes === null || $bytes <= 0) {
-        return '0 B';
-    }
-    $units = ['B', 'KB', 'MB', 'GB'];
-    $bytes = max($bytes, 0);
-    $pow = floor(($bytes ? log($bytes) : 0) / log(1024));
-    $pow = min($pow, count($units) - 1);
-    $bytes /= pow(1024, $pow);
-    return round($bytes, $precision) . ' ' . $units[$pow];
 }
