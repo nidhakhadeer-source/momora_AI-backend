@@ -60,7 +60,7 @@ $tokenData = generateUserToken($pdo, $user['id'], $_SERVER['HTTP_USER_AGENT'] ??
 $extra = [];
 if ($user['role'] === 'patient') {
     $pStmt = $pdo->prepare(
-        'SELECT p.patient_code, p.blood_group, d.name AS doctor_name
+        'SELECT p.patient_code, p.blood_group, p.phone, p.date_of_birth, p.gender, p.address, p.profile_photo, d.name AS doctor_name
          FROM profiles p
          LEFT JOIN users d ON d.id = p.assigned_doctor_id
          WHERE p.user_id = ?'
@@ -70,6 +70,12 @@ if ($user['role'] === 'patient') {
     if ($pData) {
         $extra['patient_code'] = $pData['patient_code'] ?? 'P-' . $user['id'];
         $extra['doctor_name'] = $pData['doctor_name'] ?? 'Dr Amelia Chen';
+        $extra['phone'] = $pData['phone'] ?? null;
+        $extra['address'] = $pData['address'] ?? null;
+        $extra['gender'] = $pData['gender'] ?? null;
+        $extra['date_of_birth'] = $pData['date_of_birth'] ?? null;
+        $extra['blood_group'] = $pData['blood_group'] ?? null;
+        $extra['profile_photo'] = $pData['profile_photo'] ?? null;
     }
 } elseif ($user['role'] === 'doctor') {
     $dStmt = $pdo->prepare('SELECT specialty, license_id, clinic FROM doctor_profiles WHERE user_id = ?');
@@ -95,6 +101,12 @@ respond(200, [
         'patient_code' => $extra['patient_code'] ?? null,
         'doctor_name' => $extra['doctor_name'] ?? null,
         'specialty' => $extra['specialty'] ?? null,
-        'clinic' => $extra['clinic'] ?? null
+        'clinic' => $extra['clinic'] ?? null,
+        'phone' => $extra['phone'] ?? null,
+        'address' => $extra['address'] ?? null,
+        'gender' => $extra['gender'] ?? null,
+        'date_of_birth' => $extra['date_of_birth'] ?? null,
+        'blood_group' => $extra['blood_group'] ?? null,
+        'profile_photo' => $extra['profile_photo'] ?? null
     ]
 ]);
