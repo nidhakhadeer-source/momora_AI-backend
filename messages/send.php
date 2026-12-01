@@ -328,51 +328,110 @@ if ($role === 'patient') {
     }
 }
 
-// Notification & FCM
-require_once __DIR__ . '/../notifications/fcm_service.php';
+// Notification & FCM (triggered strictly after successful message insert)
+if ($messageId > 0) {
+    require_once __DIR__ . '/../notifications/fcm_service.php';
 
-$senderName = $user['name'] ?: ($role === 'patient' ? 'Patient' : 'Doctor');
-
-if ($role === 'patient') {
-    // Notify Doctor
-    $notifTitle = "New message from $senderName";
-    $notifSubtitle = $subject ? "$subject: $lastSnippet" : $lastSnippet;
-    $notifDetail = "Patient consultation message";
-
-    $notifStmt = $pdo->prepare('INSERT INTO notifications (user_id, title, subtitle, detail_text, type, is_new, is_read) VALUES (?, ?, ?, ?, "REPORT_REVIEW", 1, 0)');
-    $notifStmt->execute([$doctorId, $notifTitle, $notifSubtitle, $notifDetail]);
-    $notifId = (int)$pdo->lastInsertId();
-
-    try {
-        $extraData = [
-            'patient_id' => (string)$patientId,
-            'patient_name' => (string)$senderName,
-            'extra_patient_id' => (string)$patientId,
-            'extra_patient_name' => (string)$senderName
-        ];
-        sendFcmNotificationToUser($pdo, $doctorId, $notifTitle, $notifSubtitle, $notifDetail, 'PATIENT_MESSAGE', $notifId, 'doctor_advice', $extraData);
-    } catch (\Throwable $e) {
-        error_log("FCM error: " . $e->getMessage());
+    $senderName = trim($user['name'] ?? '') ?: ($role === 'patient' ? 'Patient' : 'Doctor');
+    $previewBase = trim($subject ? "$subject: $lastSnippet" : $lastSnippet);
+    if ($previewBase === '') {
+        $previewBase = 'New consultation message';
     }
-} else {
-    // Notify Patient
-    $notifTitle = "New advice from $senderName";
-    $notifSubtitle = $subject ? "$subject: $lastSnippet" : $lastSnippet;
-    $notifDetail = "Clinical advice and consultation response";
+    $shortPreview = (mb_strlen($previewBase) > 120)
+        ? (mb_substr($previewBase, 0, 117) . '...')
+        : $previewBase;
 
-    $notifStmt = $pdo->prepare('INSERT INTO notifications (user_id, title, subtitle, detail_text, type, is_new, is_read) VALUES (?, ?, ?, ?, "REPORT_REVIEW", 1, 0)');
-    $notifStmt->execute([$patientId, $notifTitle, $notifSubtitle, $notifDetail]);
-    $notifId = (int)$pdo->lastInsertId();
+    if ($role === 'patient' && $doctorId > 0 && $doctorId !== $userId) {
+        // Verify assigned doctor recipient user record and role
+        $recStmt = $pdo->prepare('SELECT id, name, role, is_active FROM users WHERE id = ?');
+        $recStmt->execute([$doctorId]);
+        $recipient = $recStmt->fetch();
 
-    try {
-        $extraData = [
-            'doctor_id' => (string)$doctorId,
-            'doctor_name' => (string)$senderName,
-            'patient_id' => (string)$patientId
-        ];
-        sendFcmNotificationToUser($pdo, $patientId, $notifTitle, $notifSubtitle, $notifDetail, 'REPORT_REVIEW', $notifId, 'doctor_advice', $extraData);
-    } catch (\Throwable $e) {
-        error_log("FCM error: " . $e->getMessage());
+        if ($recipient && strtolower($recipient['role']) === 'doctor' && (int)$recipient['is_active'] === 1) {
+            $notifTitle = "Message from $senderName";
+            $notifSubtitle = $shortPreview;
+            $notifDetail = "Tap to view consultation from $senderName";
+
+            $notifStmt = $pdo->prepare(
+                'INSERT INTO notifications (
+                    user_id, title, subtitle, detail_text, type, is_new, is_read,
+                    target_screen, related_patient_id, related_patient_name, related_doctor_id, related_message_id
+                 ) VALUES (?, ?, ?, ?, "REPORT_REVIEW", 1, 0, ?, ?, ?, ?, ?)'
+            );
+            $notifStmt->execute([
+                $doctorId,
+                $notifTitle,
+                $notifSubtitle,
+                $notifDetail,
+                'doctor_advice',
+                $patientId,
+                $senderName,
+                $doctorId,
+                $messageId
+            ]);
+            $notifId = (int)$pdo->lastInsertId();
+
+            try {
+                $extraData = [
+                    'sender_id'          => (string)$userId,
+                    'expected_role'      => 'doctor',
+                    'patient_id'         => (string)$patientId,
+                    'patient_name'       => (string)$senderName,
+                    'doctor_id'          => (string)$doctorId,
+                    'message_id'         => (string)$messageId,
+                    'extra_patient_id'   => (string)$patientId,
+                    'extra_patient_name' => (string)$senderName
+                ];
+                sendFcmNotificationToUser($pdo, $doctorId, $notifTitle, $notifSubtitle, $notifDetail, 'PATIENT_MESSAGE', $notifId, 'doctor_advice', $extraData);
+            } catch (\Throwable $e) {
+                error_log("FCM error: " . $e->getMessage());
+            }
+        }
+    } elseif ($role === 'doctor' && $patientId > 0 && $patientId !== $userId) {
+        // Verify patient recipient user record and role
+        $recStmt = $pdo->prepare('SELECT id, name, role, is_active FROM users WHERE id = ?');
+        $recStmt->execute([$patientId]);
+        $recipient = $recStmt->fetch();
+
+        if ($recipient && strtolower($recipient['role']) === 'patient' && (int)$recipient['is_active'] === 1) {
+            $docDisplayName = (stripos($senderName, 'dr') === 0) ? $senderName : "Dr. $senderName";
+            $notifTitle = "Reply from $docDisplayName";
+            $notifSubtitle = $shortPreview;
+            $notifDetail = "Tap to open Contact My Doctor";
+
+            $notifStmt = $pdo->prepare(
+                'INSERT INTO notifications (
+                    user_id, title, subtitle, detail_text, type, is_new, is_read,
+                    target_screen, related_patient_id, related_doctor_id, related_doctor_name, related_message_id
+                 ) VALUES (?, ?, ?, ?, "REPORT_REVIEW", 1, 0, ?, ?, ?, ?, ?)'
+            );
+            $notifStmt->execute([
+                $patientId,
+                $notifTitle,
+                $notifSubtitle,
+                $notifDetail,
+                'contact_doctor',
+                $patientId,
+                $doctorId,
+                $docDisplayName,
+                $messageId
+            ]);
+            $notifId = (int)$pdo->lastInsertId();
+
+            try {
+                $extraData = [
+                    'sender_id'     => (string)$userId,
+                    'expected_role' => 'patient',
+                    'doctor_id'     => (string)$doctorId,
+                    'doctor_name'   => (string)$docDisplayName,
+                    'patient_id'    => (string)$patientId,
+                    'message_id'    => (string)$messageId
+                ];
+                sendFcmNotificationToUser($pdo, $patientId, $notifTitle, $notifSubtitle, $notifDetail, 'DOCTOR_MESSAGE', $notifId, 'contact_doctor', $extraData);
+            } catch (\Throwable $e) {
+                error_log("FCM error: " . $e->getMessage());
+            }
+        }
     }
 }
 
