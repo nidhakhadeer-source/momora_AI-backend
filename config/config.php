@@ -239,3 +239,22 @@ function computeGestationalAge($lmp = null, $edd = null, $weeks = null, $days = 
     }
     return '';
 }
+
+function isDoctorAssignedToPatient(PDO $pdo, int $doctorId, int $patientId): bool {
+    if ($doctorId <= 0 || $patientId <= 0) {
+        return false;
+    }
+    $stmt = $pdo->prepare('SELECT 1 FROM profiles WHERE user_id = ? AND assigned_doctor_id = ? LIMIT 1');
+    $stmt->execute([$patientId, $doctorId]);
+    if ($stmt->fetchColumn()) {
+        return true;
+    }
+    $apptStmt = $pdo->prepare('SELECT 1 FROM appointments WHERE patient_id = ? AND doctor_id = ? LIMIT 1');
+    $apptStmt->execute([$patientId, $doctorId]);
+    if ($apptStmt->fetchColumn()) {
+        return true;
+    }
+    $convStmt = $pdo->prepare('SELECT 1 FROM doctor_patient_conversations WHERE patient_id = ? AND doctor_id = ? LIMIT 1');
+    $convStmt->execute([$patientId, $doctorId]);
+    return (bool)$convStmt->fetchColumn();
+}
