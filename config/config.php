@@ -121,40 +121,41 @@ function getBearerToken() {
 }
 
 /**
- * Authenticate user via bearer token or user_id fallback if token omitted
+ * Authenticate user strictly via server-side Bearer token.
+ * Rejects missing, invalid, or expired tokens with HTTP 401 and never trusts client-supplied user_id.
  */
 function authenticateUser($pdo, $requiredRole = null) {
     $token = getBearerToken();
-    $input = getInput();
 
-    $user = null;
-
-    if (!empty($token)) {
-        $stmt = $pdo->prepare(
-            'SELECT u.id, u.name, u.email, u.role, u.is_active
-             FROM user_tokens t
-             JOIN users u ON u.id = t.user_id
-             WHERE t.token = ? AND t.expires_at > NOW()'
-        );
-        $stmt->execute([$token]);
-        $user = $stmt->fetch();
-    } elseif (!empty($input['user_id'])) {
-        // Fallback for direct user_id access when token is not yet established
-        $userId = filter_var($input['user_id'], FILTER_VALIDATE_INT);
-        if ($userId) {
-            $stmt = $pdo->prepare(
-                'SELECT id, name, email, role, is_active
-                 FROM users WHERE id = ?'
-            );
-            $stmt->execute([$userId]);
-            $user = $stmt->fetch();
-        }
+    if (empty($token)) {
+        respond(401, [
+            'success' => false,
+            'message' => 'Unauthorized: Please provide a valid authentication token'
+        ]);
     }
+
+    $stmt = $pdo->prepare(
+        'SELECT t.id AS token_id, t.expires_at, u.id, u.name, u.email, u.role, u.is_active
+         FROM user_tokens t
+         JOIN users u ON u.id = t.user_id
+         WHERE t.token = ?
+         LIMIT 1'
+    );
+    $stmt->execute([$token]);
+    $user = $stmt->fetch();
 
     if (!$user) {
         respond(401, [
             'success' => false,
-            'message' => 'Unauthorized: Please provide a valid authentication token'
+            'message' => 'Unauthorized: Invalid authentication token'
+        ]);
+    }
+
+    $expiryEpoch = strtotime($user['expires_at'] . ' UTC');
+    if ($expiryEpoch === false || $expiryEpoch <= time()) {
+        respond(401, [
+            'success' => false,
+            'message' => 'Your session has expired. Please log in again.'
         ]);
     }
 
@@ -166,8 +167,8 @@ function authenticateUser($pdo, $requiredRole = null) {
     }
 
     if ($requiredRole !== null) {
-        $allowed = is_array($requiredRole) ? $requiredRole : [$requiredRole];
-        if (!in_array($user['role'], $allowed)) {
+        $allowed = array_map('strtolower', is_array($requiredRole) ? $requiredRole : [$requiredRole]);
+        if (!in_array(strtolower((string)$user['role']), $allowed, true)) {
             respond(403, [
                 'success' => false,
                 'message' => 'Forbidden: You do not have permission to access this resource'
@@ -179,21 +180,24 @@ function authenticateUser($pdo, $requiredRole = null) {
 }
 
 /**
- * Generate secure session token (valid for 30 days)
+ * Generate secure session token expiring strictly 30 days (UTC) after issuance.
  */
 function generateUserToken($pdo, $userId, $deviceInfo = 'Android Device') {
     $token = bin2hex(random_bytes(32));
-    $expiresAt = date('Y-m-d H:i:s', strtotime('+30 days'));
+    $expiryEpoch = time() + (30 * 86400);
+    $expiresAtSql = gmdate('Y-m-d H:i:s', $expiryEpoch);
+    $expiresAtIso = gmdate('Y-m-d\TH:i:s\Z', $expiryEpoch);
 
     $stmt = $pdo->prepare(
-        'INSERT INTO user_tokens (user_id, token, device_info, expires_at)
-         VALUES (?, ?, ?, ?)'
+        'INSERT INTO user_tokens (user_id, token, device_info, expires_at, created_at)
+         VALUES (?, ?, ?, ?, UTC_TIMESTAMP())'
     );
-    $stmt->execute([$userId, $token, $deviceInfo, $expiresAt]);
+    $stmt->execute([$userId, $token, $deviceInfo, $expiresAtSql]);
 
     return [
         'token' => $token,
-        'expires_at' => $expiresAt
+        'expires_at' => $expiresAtIso,
+        'expires_in_seconds' => 30 * 86400
     ];
 }
 
