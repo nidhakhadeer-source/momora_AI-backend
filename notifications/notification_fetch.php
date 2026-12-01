@@ -48,7 +48,7 @@ if ($requestedUserIdRaw !== null && trim((string)$requestedUserIdRaw) !== '') {
 
 try {
     // 2. Confirm user exists
-    $uStmt = $pdo->prepare('SELECT id, name, is_active FROM users WHERE id = ?');
+    $uStmt = $pdo->prepare('SELECT id, name, role, is_active FROM users WHERE id = ?');
     $uStmt->execute([$userId]);
     $user = $uStmt->fetch();
 
@@ -64,6 +64,17 @@ try {
             'success' => false,
             'message' => 'Account access has been deactivated by administrator'
         ]);
+    }
+
+    // 2b. Opportunistically dispatch upcoming appointment reminders for this user (deduplicated)
+    $targetUserRole = strtolower(trim((string)($user['role'] ?? '')));
+    if ($targetUserRole === 'patient' || $targetUserRole === 'doctor') {
+        try {
+            require_once __DIR__ . '/../appointments/appointment_notifications.php';
+            dispatchUpcomingAppointmentReminders($pdo, $userId, $targetUserRole);
+        } catch (\Throwable $e) {
+            error_log('Notification fetch upcoming appointment check failed: ' . $e->getMessage());
+        }
     }
 
     // 3. Calculate total and unread counts for this user

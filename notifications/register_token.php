@@ -31,6 +31,10 @@ if ($fcmToken === '') {
 }
 
 try {
+    // Ensure a single device token does not stay mapped to a previously logged-in user
+    $cleanupStmt = $pdo->prepare('DELETE FROM device_tokens WHERE fcm_token = ? AND user_id != ?');
+    $cleanupStmt->execute([$fcmToken, $userId]);
+
     // Upsert into device_tokens table
     $stmt = $pdo->prepare(
         'INSERT INTO device_tokens (user_id, fcm_token, device_type, device_model, updated_at)
