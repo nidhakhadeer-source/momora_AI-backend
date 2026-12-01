@@ -24,37 +24,64 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
          VALUES (?, ?, ?, ?, ?)'
     );
     $stmt->execute([$doctorId, $patientId, $subject, $adviceText, $saveCopy]);
+    $adviceId = (int)$pdo->lastInsertId();
 
-    // Send notification to the patient
-    $notifTitle = "Doctor advice received";
-    $notifSubtitle = "{$user['name']} replied: \"{$subject}\"";
-    $notifDetail = "View guidance from " . ($user['name'] ?: 'your doctor');
+    if ($adviceId > 0 && $patientId > 0 && $patientId !== $doctorId) {
+        $recStmt = $pdo->prepare('SELECT id, role, is_active FROM users WHERE id = ?');
+        $recStmt->execute([$patientId]);
+        $recipient = $recStmt->fetch();
 
-    $notifStmt = $pdo->prepare(
-        'INSERT INTO notifications (user_id, title, subtitle, detail_text, type, is_new, is_read)
-         VALUES (?, ?, ?, ?, "REPORT_REVIEW", 1, 0)'
-    );
-    $notifStmt->execute([$patientId, $notifTitle, $notifSubtitle, $notifDetail]);
-    $notifId = (int)$pdo->lastInsertId();
+        if ($recipient && strtolower($recipient['role']) === 'patient' && (int)$recipient['is_active'] === 1) {
+            $rawDocName = trim($user['name'] ?? '') ?: 'Doctor';
+            $docDisplayName = (stripos($rawDocName, 'dr') === 0) ? $rawDocName : "Dr. $rawDocName";
+            $previewBase = trim($subject ? "$subject: $adviceText" : $adviceText);
+            $shortPreview = (mb_strlen($previewBase) > 120)
+                ? (mb_substr($previewBase, 0, 117) . '...')
+                : $previewBase;
 
-    // Trigger real-time FCM notification to patient
-    require_once __DIR__ . '/../notifications/fcm_service.php';
-    sendFcmNotificationToUser(
-        $pdo,
-        $patientId,
-        $notifTitle,
-        $notifSubtitle,
-        $notifDetail,
-        'REPORT_REVIEW',
-        $notifId,
-        'doctor_advice',
-        [
-            'doctor_id' => (string)$doctorId,
-            'doctor_name' => (string)($user['name'] ?? 'Doctor'),
-            'patient_id' => (string)$patientId,
-            'extra_target_screen' => 'doctor_advice'
-        ]
-    );
+            $notifTitle = "Reply from $docDisplayName";
+            $notifSubtitle = $shortPreview;
+            $notifDetail = "Tap to open Contact My Doctor";
+
+            $notifStmt = $pdo->prepare(
+                'INSERT INTO notifications (
+                    user_id, title, subtitle, detail_text, type, is_new, is_read,
+                    target_screen, related_patient_id, related_doctor_id, related_doctor_name
+                 ) VALUES (?, ?, ?, ?, "REPORT_REVIEW", 1, 0, ?, ?, ?, ?)'
+            );
+            $notifStmt->execute([
+                $patientId,
+                $notifTitle,
+                $notifSubtitle,
+                $notifDetail,
+                'contact_doctor',
+                $patientId,
+                $doctorId,
+                $docDisplayName
+            ]);
+            $notifId = (int)$pdo->lastInsertId();
+
+            require_once __DIR__ . '/../notifications/fcm_service.php';
+            sendFcmNotificationToUser(
+                $pdo,
+                $patientId,
+                $notifTitle,
+                $notifSubtitle,
+                $notifDetail,
+                'DOCTOR_MESSAGE',
+                $notifId,
+                'contact_doctor',
+                [
+                    'sender_id'           => (string)$doctorId,
+                    'expected_role'       => 'patient',
+                    'doctor_id'           => (string)$doctorId,
+                    'doctor_name'         => (string)$docDisplayName,
+                    'patient_id'          => (string)$patientId,
+                    'extra_target_screen' => 'contact_doctor'
+                ]
+            );
+        }
+    }
 
     respond(201, [
         'success' => true,
