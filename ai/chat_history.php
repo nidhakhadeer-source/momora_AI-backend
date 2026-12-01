@@ -10,44 +10,8 @@ require_once __DIR__ . '/../config/config.php';
 $input = getInput();
 
 try {
-    // 1. Authenticate user: strictly require verified Bearer token
-    $token = getBearerToken();
-    if (empty($token)) {
-        respond(401, [
-            'success' => false,
-            'message' => 'Unauthorized: Please provide a valid authentication token'
-        ]);
-    }
-
-    $stmt = $pdo->prepare(
-        'SELECT u.id, u.name, u.role, u.is_active
-         FROM user_tokens t
-         JOIN users u ON u.id = t.user_id
-         WHERE t.token = ? AND t.expires_at > NOW()'
-    );
-    $stmt->execute([$token]);
-    $user = $stmt->fetch();
-    if (!$user) {
-        respond(401, [
-            'success' => false,
-            'message' => 'Unauthorized: Invalid or expired authentication token'
-        ]);
-    }
-
-    if ((int)$user['is_active'] !== 1) {
-        respond(403, [
-            'success' => false,
-            'message' => 'Account access has been deactivated by administrator'
-        ]);
-    }
-
-    // Confirm user has patient role
-    if ($user['role'] !== 'patient') {
-        respond(403, [
-            'success' => false,
-            'message' => 'Access restricted: Only registered patients can view pregnancy AI chat history'
-        ]);
-    }
+    // 1. Authenticate user: strictly require verified non-expired Bearer token with patient role
+    $user = authenticateUser($pdo, 'patient');
 
     // Strictly derive patient identity from verified authentication mechanism
     $userId = (int)$user['id'];
