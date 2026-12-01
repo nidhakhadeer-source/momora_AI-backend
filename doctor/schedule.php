@@ -9,6 +9,14 @@ $user = require_auth(['doctor']);
 $doctorId = (int)$user['id'];
 $doctorName = $user['name'] ?? 'Doctor';
 
+// Opportunistically evaluate upcoming appointment reminders for this doctor
+try {
+    require_once __DIR__ . '/../appointments/appointment_notifications.php';
+    dispatchUpcomingAppointmentReminders($pdo, $doctorId, 'doctor');
+} catch (\Throwable $e) {
+    error_log('Doctor schedule upcoming reminder check skipped: ' . $e->getMessage());
+}
+
 $input = getInput();
 $dateParam = $input['date'] ?? ($_GET['date'] ?? null);
 
@@ -36,11 +44,11 @@ $dayName = date('l', strtotime($selectedDate));
 $formattedSelectedDate = date('d M Y', strtotime($selectedDate));
 $dateText = "{$dayName}, {$formattedSelectedDate}";
 
-// 1. Fetch real date tabs from appointments table for this doctor
+// 1. Fetch real date tabs from active appointments table for this doctor
 $tabStmt = $pdo->prepare(
     'SELECT DISTINCT appointment_date
      FROM appointments
-     WHERE doctor_id = ?
+     WHERE doctor_id = ? AND status != "Cancelled"
      ORDER BY appointment_date ASC'
 );
 $tabStmt->execute([$doctorId]);
@@ -62,7 +70,7 @@ $countStmt = $pdo->prepare(
         SUM(CASE WHEN status = "Completed" THEN 1 ELSE 0 END) as completed_count,
         SUM(CASE WHEN status IN ("Scheduled", "Confirmed") THEN 1 ELSE 0 END) as upcoming_count
      FROM appointments
-     WHERE doctor_id = ? AND appointment_date = ?'
+     WHERE doctor_id = ? AND appointment_date = ? AND status != "Cancelled"'
 );
 $countStmt->execute([$doctorId, $selectedDate]);
 $counts = $countStmt->fetch(PDO::FETCH_ASSOC);
@@ -71,7 +79,7 @@ $totalVisits = (int)($counts['total_count'] ?? 0);
 $completedVisits = (int)($counts['completed_count'] ?? 0);
 $upcomingVisits = (int)($counts['upcoming_count'] ?? 0);
 
-// 3. Fetch appointments for $selectedDate
+// 3. Fetch active appointments for $selectedDate
 $stmt = $pdo->prepare(
     'SELECT a.*, u.name as patient_name, p.patient_code,
             pd.gestational_weeks, pd.gestational_days, pd.last_menstrual_period, pd.estimated_due_date
@@ -79,7 +87,7 @@ $stmt = $pdo->prepare(
      JOIN users u ON u.id = a.patient_id
      LEFT JOIN profiles p ON p.user_id = a.patient_id
      LEFT JOIN pregnancy_details pd ON pd.user_id = a.patient_id
-     WHERE a.doctor_id = ? AND a.appointment_date = ?
+     WHERE a.doctor_id = ? AND a.appointment_date = ? AND a.status != "Cancelled"
      ORDER BY a.appointment_time ASC'
 );
 $stmt->execute([$doctorId, $selectedDate]);

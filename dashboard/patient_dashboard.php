@@ -96,11 +96,19 @@ foreach ($meds as $med) {
     ];
 }
 
+// Trigger deduplicated upcoming appointment reminder check for this patient
+try {
+    require_once __DIR__ . '/../appointments/appointment_notifications.php';
+    dispatchUpcomingAppointmentReminders($pdo, $userId, 'patient');
+} catch (\Throwable $e) {
+    error_log('Patient dashboard upcoming reminder check skipped: ' . $e->getMessage());
+}
+
 // Next appointment
 $apptStmt = $pdo->prepare(
     'SELECT id, doctor_name, appointment_date, appointment_time, is_in_person
      FROM appointments
-     WHERE patient_id = ? AND appointment_date >= CURDATE()
+     WHERE patient_id = ? AND appointment_date >= CURDATE() AND status != "Cancelled"
      ORDER BY appointment_date ASC, appointment_time ASC LIMIT 1'
 );
 $apptStmt->execute([$userId]);

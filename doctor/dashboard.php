@@ -8,6 +8,14 @@ require_once __DIR__ . '/../config/config.php';
 $user = require_auth(['doctor']);
 $doctorId = (int)$user['id'];
 
+// Opportunistically evaluate upcoming appointment reminders for this doctor
+try {
+    require_once __DIR__ . '/../appointments/appointment_notifications.php';
+    dispatchUpcomingAppointmentReminders($pdo, $doctorId, 'doctor');
+} catch (\Throwable $e) {
+    error_log('Doctor dashboard upcoming reminder check skipped: ' . $e->getMessage());
+}
+
 // Get doctor profile
 $dStmt = $pdo->prepare('SELECT specialty, clinic FROM doctor_profiles WHERE user_id = ?');
 $dStmt->execute([$doctorId]);
@@ -34,7 +42,7 @@ $vStmt = $pdo->prepare(
         SUM(CASE WHEN status = "Completed" THEN 1 ELSE 0 END) as completed,
         SUM(CASE WHEN status IN ("Scheduled", "Confirmed") THEN 1 ELSE 0 END) as upcoming
      FROM appointments
-     WHERE doctor_id = ? AND appointment_date = CURDATE()'
+     WHERE doctor_id = ? AND appointment_date = CURDATE() AND status != "Cancelled"'
 );
 $vStmt->execute([$doctorId]);
 $vStats = $vStmt->fetch(PDO::FETCH_ASSOC);
