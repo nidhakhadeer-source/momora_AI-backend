@@ -232,6 +232,10 @@ function sendFcmNotificationToUser(
         return ['sent_count' => 0, 'error' => 'Invalid user ID'];
     }
 
+    if (!empty($extraData['sender_id']) && (int)$extraData['sender_id'] === $userId) {
+        return ['sent_count' => 0, 'error' => 'Skipped self-notification to sender'];
+    }
+
     // 1. Fetch user role and active state
     $uStmt = $pdo->prepare('SELECT id, name, role, is_active FROM users WHERE id = ?');
     $uStmt->execute([$userId]);
@@ -241,6 +245,9 @@ function sendFcmNotificationToUser(
     }
 
     $role = strtolower($user['role']);
+    if (!empty($extraData['expected_role']) && strtolower((string)$extraData['expected_role']) !== $role) {
+        return ['sent_count' => 0, 'error' => 'Recipient role mismatch'];
+    }
 
     // 2. Map target screen if not explicitly passed
     if ($targetScreen === null || $targetScreen === '') {
@@ -289,13 +296,15 @@ function sendFcmNotificationToUser(
     }
 
     $payload = array_merge([
-        'title'           => $title,
-        'subtitle'        => $subtitle,
-        'detail_text'     => $detailText ?? '',
-        'role'            => $role,
-        'screen'          => $targetScreen,
-        'notification_id' => $notificationId,
-        'type'            => $type
+        'title'             => $title,
+        'subtitle'          => $subtitle,
+        'detail_text'       => $detailText ?? '',
+        'role'              => $role,
+        'recipient_user_id' => (string)$userId,
+        'recipient_role'    => $role,
+        'screen'            => $targetScreen,
+        'notification_id'   => $notificationId,
+        'type'              => $type
     ], $extraData);
 
     $sentCount = 0;
