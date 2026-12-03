@@ -79,6 +79,19 @@ $rStmt = $pdo->prepare(
 $rStmt->execute([$patientId]);
 $reportsRows = $rStmt->fetchAll();
 
+if (!function_exists('formatBytes')) {
+    function formatBytes(int $bytes, int $precision = 1): string {
+        if ($bytes <= 0) {
+            return '0 KB';
+        }
+        $units = ['B', 'KB', 'MB', 'GB'];
+        $pow = (int)floor(log($bytes, 1024));
+        $pow = min($pow, count($units) - 1);
+        $val = $bytes / pow(1024, $pow);
+        return ($pow === 0 ? (string)$bytes : round($val, $precision)) . ' ' . $units[$pow];
+    }
+}
+
 $scheme = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https' : 'http';
 $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 $baseDownloadUrl = $scheme . '://' . $host . '/momora-AI/reports/download.php?id=';

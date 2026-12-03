@@ -55,6 +55,7 @@ $upcoming = (int)($vStats['upcoming'] ?? 0);
 $rStmt = $pdo->prepare(
     'SELECT
         mr.id,
+        mr.user_id as patient_id,
         mr.title,
         mr.category,
         u.name as patient_name,
@@ -89,6 +90,8 @@ foreach ($reports as $r) {
 
     $reviewItems[] = [
         'id' => (string)$r['id'],
+        'patientId' => (string)$r['patient_id'],
+        'patient_id' => (int)$r['patient_id'],
         'patientName' => $r['patient_name'],
         'gestationalAge' => $gestAge ?: 'Not recorded',
         'reportType' => preg_replace('/\s*\?\?\s*/u', ' · ', (string)$reportType)
