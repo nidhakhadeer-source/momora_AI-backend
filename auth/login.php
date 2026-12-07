@@ -86,6 +86,13 @@ if ($user['role'] === 'patient') {
         $extra['license_id'] = $dData['license_id'];
         $extra['clinic'] = $dData['clinic'];
     }
+} elseif ($user['role'] === 'admin') {
+    $aStmt = $pdo->prepare('SELECT profile_photo FROM profiles WHERE user_id = ?');
+    $aStmt->execute([$user['id']]);
+    $aData = $aStmt->fetch();
+    if ($aData) {
+        $extra['profile_photo'] = $aData['profile_photo'] ?? null;
+    }
 }
 
 respond(200, [
